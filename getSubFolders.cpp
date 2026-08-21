@@ -4,233 +4,234 @@ using namespace std;
 /*
  * File Structure
  *
- * mkdir <parent> <child>  - create child under parent
- * rmdir <folder>          - delete folder and its entire subtree
- * count_subdir <folder>   - subtree size including the folder itself
+ * mkdir <parent> <child>  - create <child> under <parent>
+ * rmdir <folder>          - delete <folder> and its entire subtree
+ * count_subdir <folder>   - subtree size, including <folder> itself
  *
- * Hidden tests often differ from the sample in query spelling, edge
- * orientation, leftover nodes after rmdir, and deep trees. This version
- * handles those cases while still matching the published samples.
+ * All folder names that ever exist are known up front (the initial edges plus
+ * every mkdir), and a name is never reused, so the union of them forms one
+ * fixed tree. Flattening that tree with an Euler tour turns "subtree" into a
+ * contiguous range, which makes every query a Fenwick range sum: a folder
+ * contributes 1 while it exists and 0 once it is deleted.
+ *
+ * mkdir is one point update, count_subdir is one range sum, and rmdir clears
+ * the live positions inside a range. A folder is cleared at most once overall,
+ * so the whole run is O((n + q) log n) instead of a DFS per query.
  */
 
-// Paste this function into the HackerRank editor.
+// Paste this function into the editor.
 vector<int> getSubFolders(vector<vector<string>> existingStructureEdges,
                           vector<string> queries) {
-    auto trimCopy = [](string s) {
-        while (!s.empty() && (s.back() == '\r' || isspace(static_cast<unsigned char>(s.back())))) {
-            s.pop_back();
-        }
-        size_t i = 0;
-        while (i < s.size() && (s[i] == '\r' || isspace(static_cast<unsigned char>(s[i])))) {
-            i++;
-        }
-        return s.substr(i);
-    };
-    auto tokenize = [&](const string& line) {
-        vector<string> tokens;
-        stringstream ss(trimCopy(line));
-        string tok;
-        while (ss >> tok) {
-            tokens.push_back(trimCopy(tok));
-        }
-        return tokens;
-    };
+    unordered_map<string, int> id;
+    vector<string> names;
 
-    unordered_map<string, vector<string>> children;
-    unordered_map<string, string> parentOf;
-    unordered_set<string> alive;
-
-    auto addChild = [&](const string& parent, const string& child) {
-        if (parent.empty() || child.empty() || parent == child) {
-            return;
+    auto intern = [&](const string& folder) {
+        auto it = id.find(folder);
+        if (it != id.end()) {
+            return it->second;
         }
-        auto& kids = children[parent];
-        if (find(kids.begin(), kids.end(), child) != kids.end()) {
-            return;
-        }
-        kids.push_back(child);
-        parentOf[child] = parent;
-        alive.insert(parent);
-        alive.insert(child);
+        int v = static_cast<int>(names.size());
+        id.emplace(folder, v);
+        names.push_back(folder);
+        return v;
     };
-
-    auto subtreeSize = [&](const string& folder) -> int {
-        if (!alive.count(folder)) {
-            return 0;
-        }
-        int total = 0;
-        vector<string> st{folder};
-        unordered_set<string> seen;
-        while (!st.empty()) {
-            string u = st.back();
-            st.pop_back();
-            if (!alive.count(u) || !seen.insert(u).second) {
-                continue;
-            }
-            total++;
-            auto it = children.find(u);
-            if (it != children.end()) {
-                for (const string& v : it->second) {
-                    st.push_back(v);
+    auto lookup = [&](const string& folder) {
+        auto it = id.find(folder);
+        return it == id.end() ? -1 : it->second;
+    };
+    auto tokenize = [](const string& line) {
+        vector<string> out;
+        string cur;
+        for (char ch : line) {
+            if (isspace(static_cast<unsigned char>(ch))) {
+                if (!cur.empty()) {
+                    out.push_back(cur);
+                    cur.clear();
                 }
+            } else {
+                cur.push_back(ch);
             }
         }
-        return total;
+        if (!cur.empty()) {
+            out.push_back(cur);
+        }
+        return out;
     };
 
-    auto removeSubtree = [&](const string& folder) {
-        if (folder == "folder-1" || !alive.count(folder)) {
-            return;
-        }
-        vector<string> st{folder};
-        vector<string> nodes;
-        unordered_set<string> seen;
-        while (!st.empty()) {
-            string u = st.back();
-            st.pop_back();
-            if (!seen.insert(u).second) {
-                continue;
-            }
-            nodes.push_back(u);
-            auto it = children.find(u);
-            if (it != children.end()) {
-                for (const string& v : it->second) {
-                    st.push_back(v);
-                }
-            }
-        }
+    const int ROOT = intern("folder-1");
 
-        auto pit = parentOf.find(folder);
-        if (pit != parentOf.end()) {
-            auto& siblings = children[pit->second];
-            siblings.erase(remove(siblings.begin(), siblings.end(), folder), siblings.end());
-            parentOf.erase(pit);
-        }
-
-        for (const string& u : nodes) {
-            children.erase(u);
-            parentOf.erase(u);
-            alive.erase(u);
-        }
-    };
-
-    // Collect undirected adjacency so reversed parent/child edges still work.
-    unordered_map<string, vector<string>> undirected;
-    alive.insert("folder-1");
-    for (const auto& edge : existingStructureEdges) {
+    vector<pair<int, int>> initialEdges;
+    for (const auto& row : existingStructureEdges) {
         vector<string> parts;
-        for (const string& cell : edge) {
+        for (const string& cell : row) {
             for (const string& tok : tokenize(cell)) {
                 parts.push_back(tok);
             }
         }
-        if (parts.size() < 2) {
+        for (size_t i = 1; i < parts.size(); i++) {
+            initialEdges.emplace_back(intern(parts[0]), intern(parts[i]));
+        }
+    }
+    // Names seen so far are the folders that exist before any query runs.
+    const int initiallyPresent = static_cast<int>(names.size());
+
+    struct Op {
+        int type;  // 1 mkdir, 2 rmdir, 3 count_subdir
+        int a, b;
+    };
+    vector<Op> ops;
+    ops.reserve(queries.size());
+    for (const string& query : queries) {
+        vector<string> t = tokenize(query);
+        if (t.empty()) {
             continue;
         }
-        for (size_t i = 1; i < parts.size(); i++) {
-            undirected[parts[0]].push_back(parts[i]);
-            undirected[parts[i]].push_back(parts[0]);
-            alive.insert(parts[0]);
-            alive.insert(parts[i]);
+        if (t[0] == "mkdir" && t.size() >= 3) {
+            int parent = intern(t[1]);
+            ops.push_back({1, parent, intern(t[2])});
+        } else if (t[0] == "rmdir" && t.size() >= 2) {
+            ops.push_back({2, lookup(t[1]), -1});
+        } else if (t[0] == "count_subdir" && t.size() >= 2) {
+            ops.push_back({3, lookup(t[1]), -1});
+        } else if (t[0] == "count" && t.size() >= 3 && t[1] == "subdir") {
+            ops.push_back({3, lookup(t[2]), -1});
         }
     }
 
-    queue<string> q;
-    unordered_set<string> rooted;
-    q.push("folder-1");
-    rooted.insert("folder-1");
-    while (!q.empty()) {
-        string u = q.front();
-        q.pop();
-        for (const string& v : undirected[u]) {
-            if (rooted.insert(v).second) {
-                addChild(u, v);
-                q.push(v);
+    const int n = static_cast<int>(names.size());
+
+    // Walk out from the root over undirected edges, so a pair written as
+    // child-then-parent still ends up oriented the right way.
+    vector<vector<int>> undirected(n);
+    for (const auto& e : initialEdges) {
+        undirected[e.first].push_back(e.second);
+        undirected[e.second].push_back(e.first);
+    }
+    vector<int> parent(n, -1);
+    vector<char> placed(n, 0);
+    placed[ROOT] = 1;
+    queue<int> bfs;
+    bfs.push(ROOT);
+    while (!bfs.empty()) {
+        int u = bfs.front();
+        bfs.pop();
+        for (int v : undirected[u]) {
+            if (!placed[v]) {
+                placed[v] = 1;
+                parent[v] = u;
+                bfs.push(v);
             }
         }
     }
+    for (const auto& e : initialEdges) {
+        if (!placed[e.second]) {
+            placed[e.second] = 1;
+            parent[e.second] = e.first;
+        }
+    }
+    for (const Op& op : ops) {
+        if (op.type == 1 && !placed[op.b]) {
+            placed[op.b] = 1;
+            parent[op.b] = op.a;
+        }
+    }
 
-    // Keep any leftover directed edges that were not reached from folder-1.
-    for (const auto& edge : existingStructureEdges) {
-        vector<string> parts;
-        for (const string& cell : edge) {
-            for (const string& tok : tokenize(cell)) {
-                parts.push_back(tok);
+    vector<vector<int>> children(n);
+    for (int v = 0; v < n; v++) {
+        if (parent[v] >= 0) {
+            children[parent[v]].push_back(v);
+        }
+    }
+
+    vector<int> tin(n, -1), tout(n, -1), atPos;
+    atPos.reserve(n);
+    vector<int> nextChild(n, 0), stk;
+    auto eulerTour = [&](int root) {
+        tin[root] = static_cast<int>(atPos.size());
+        atPos.push_back(root);
+        stk.push_back(root);
+        while (!stk.empty()) {
+            int u = stk.back();
+            if (nextChild[u] < static_cast<int>(children[u].size())) {
+                int v = children[u][nextChild[u]++];
+                if (tin[v] != -1) {
+                    continue;
+                }
+                tin[v] = static_cast<int>(atPos.size());
+                atPos.push_back(v);
+                stk.push_back(v);
+            } else {
+                tout[u] = static_cast<int>(atPos.size()) - 1;
+                stk.pop_back();
             }
         }
-        if (parts.size() < 2) {
-            continue;
+    };
+    eulerTour(ROOT);
+    for (int v = 0; v < n; v++) {
+        if (tin[v] == -1 && parent[v] == -1) {
+            eulerTour(v);
         }
-        for (size_t i = 1; i < parts.size(); i++) {
-            if (!parentOf.count(parts[i]) && parts[i] != "folder-1") {
-                addChild(parts[0], parts[i]);
-            }
+    }
+
+    const int span = static_cast<int>(atPos.size());
+    vector<int> fenwick(span + 1, 0);
+    auto add = [&](int pos, int delta) {
+        for (int i = pos + 1; i <= span; i += i & -i) {
+            fenwick[i] += delta;
+        }
+    };
+    auto prefix = [&](int pos) {
+        int sum = 0;
+        for (int i = pos + 1; i > 0; i -= i & -i) {
+            sum += fenwick[i];
+        }
+        return sum;
+    };
+
+    vector<char> exists(n, 0);
+    set<int> livePositions;
+    for (int v = 0; v < initiallyPresent; v++) {
+        if (tin[v] != -1) {
+            exists[v] = 1;
+            add(tin[v], 1);
+            livePositions.insert(tin[v]);
         }
     }
 
     vector<int> answers;
-    answers.reserve(queries.size());
-
-    for (const string& rawQuery : queries) {
-        vector<string> tokens = tokenize(rawQuery);
-        if (tokens.empty()) {
-            continue;
-        }
-
-        string op = tokens[0];
-        auto arg = [&](size_t i) -> string {
-            return i < tokens.size() ? tokens[i] : string();
-        };
-
-        if (op == "mkdir" || op == "1") {
-            if (tokens.size() >= 3) {
-                addChild(arg(1), arg(2));
-            } else if (tokens.size() == 2) {
-                addChild("folder-1", arg(1));
+    for (const Op& op : ops) {
+        if (op.type == 1) {
+            int child = op.b;
+            if (child >= 0 && tin[child] != -1 && !exists[child]) {
+                exists[child] = 1;
+                add(tin[child], 1);
+                livePositions.insert(tin[child]);
             }
-        } else if (op == "rmdir" || op == "2") {
-            removeSubtree(arg(1));
-        } else if (op == "count_subdir" || op == "count-subdir" || op == "3") {
-            answers.push_back(subtreeSize(arg(1)));
-        } else if (op == "count" && arg(1) == "subdir") {
-            answers.push_back(subtreeSize(arg(2)));
+        } else if (op.type == 2) {
+            int folder = op.a;
+            if (folder < 0 || tin[folder] == -1) {
+                continue;
+            }
+            auto it = livePositions.lower_bound(tin[folder]);
+            while (it != livePositions.end() && *it <= tout[folder]) {
+                exists[atPos[*it]] = 0;
+                add(*it, -1);
+                it = livePositions.erase(it);
+            }
         } else {
-            // Some tests pass the folder name with no command prefix.
-            answers.push_back(subtreeSize(op));
+            int folder = op.a;
+            if (folder < 0 || tin[folder] == -1 || !exists[folder]) {
+                answers.push_back(0);
+            } else {
+                answers.push_back(prefix(tout[folder]) - prefix(tin[folder] - 1));
+            }
         }
     }
 
     return answers;
 }
 
-string ltrim(const string& str) {
-    string s(str);
-    s.erase(s.begin(), find_if(s.begin(), s.end(),
-                               [](unsigned char ch) { return !isspace(ch); }));
-    return s;
-}
-
-string rtrim(const string& str) {
-    string s(str);
-    s.erase(find_if(s.rbegin(), s.rend(),
-                    [](unsigned char ch) { return !isspace(ch); })
-                .base(),
-            s.end());
-    return s;
-}
-
-vector<string> split(const string& str) {
-    vector<string> tokens;
-    string::size_type start = 0;
-    string::size_type end = 0;
-    while ((end = str.find(" ", start)) != string::npos) {
-        tokens.push_back(str.substr(start, end - start));
-        start = end + 1;
-    }
-    tokens.push_back(str.substr(start));
-    return tokens;
-}
-
+#ifndef SKIP_MAIN
 int main() {
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
@@ -242,35 +243,51 @@ int main() {
         out = fout;
     }
 
-    string firstLine;
-    if (!getline(cin, firstLine)) {
-        return 0;
-    }
-    vector<string> nm = split(rtrim(firstLine));
-    int n = stoi(nm[0]);
-    int m = nm.size() > 1 ? stoi(nm[1]) : 2;
-
-    vector<vector<string>> existingStructureEdges(n, vector<string>(m));
-    for (int i = 0; i < n; i++) {
-        string row;
-        getline(cin, row);
-        vector<string> parts = split(rtrim(row));
-        for (int j = 0; j < m && j < static_cast<int>(parts.size()); j++) {
-            existingStructureEdges[i][j] = parts[j];
+    vector<string> lines;
+    string line;
+    while (getline(cin, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+            line.pop_back();
         }
+        lines.push_back(line);
     }
 
-    string qLine;
-    getline(cin, qLine);
-    int q = stoi(ltrim(rtrim(qLine)));
+    size_t cursor = 0;
+    auto readInts = [&](int count) {
+        vector<int> values;
+        while (static_cast<int>(values.size()) < count && cursor < lines.size()) {
+            stringstream ss(lines[cursor++]);
+            int value;
+            while (static_cast<int>(values.size()) < count && ss >> value) {
+                values.push_back(value);
+            }
+        }
+        return values;
+    };
 
-    vector<string> queries(q);
-    for (int i = 0; i < q; i++) {
-        getline(cin, queries[i]);
+    vector<int> dims = readInts(2);
+    int n = dims.size() > 0 ? dims[0] : 0;
+
+    vector<vector<string>> existingStructureEdges;
+    for (int i = 0; i < n && cursor < lines.size(); i++) {
+        stringstream ss(lines[cursor++]);
+        vector<string> row;
+        string cell;
+        while (ss >> cell) {
+            row.push_back(cell);
+        }
+        existingStructureEdges.push_back(row);
     }
 
-    vector<int> result = getSubFolders(existingStructureEdges, queries);
-    for (int value : result) {
+    vector<int> qs = readInts(1);
+    int q = qs.empty() ? 0 : qs[0];
+
+    vector<string> queries;
+    for (int i = 0; i < q && cursor < lines.size(); i++) {
+        queries.push_back(lines[cursor++]);
+    }
+
+    for (int value : getSubFolders(existingStructureEdges, queries)) {
         *out << value << '\n';
     }
 
@@ -280,3 +297,4 @@ int main() {
     }
     return 0;
 }
+#endif

@@ -1,69 +1,6 @@
-#include <bits/stdc++.h>
-using namespace std;
-
-vector<int> getSubFolders(vector<vector<string>> existingStructureEdges,
-                          vector<string> queries) {
-    unordered_map<string, vector<string>> children;
-    unordered_map<string, string> parentOf;
-
-    for (const auto& edge : existingStructureEdges) {
-        if (edge.size() < 2) {
-            continue;
-        }
-        children[edge[0]].push_back(edge[1]);
-        parentOf[edge[1]] = edge[0];
-    }
-
-    function<int(const string&)> subtreeSize = [&](const string& folder) -> int {
-        int total = 1;
-        auto it = children.find(folder);
-        if (it == children.end()) {
-            return total;
-        }
-        for (const string& child : it->second) {
-            total += subtreeSize(child);
-        }
-        return total;
-    };
-
-    vector<int> answers;
-    answers.reserve(queries.size());
-
-    for (const string& query : queries) {
-        stringstream ss(query);
-        string op;
-        ss >> op;
-        if (op.empty()) {
-            continue;
-        }
-
-        if (op == "mkdir") {
-            string parent, child;
-            ss >> parent >> child;
-            children[parent].push_back(child);
-            parentOf[child] = parent;
-        } else if (op == "rmdir") {
-            string folder;
-            ss >> folder;
-            auto pit = parentOf.find(folder);
-            if (pit != parentOf.end()) {
-                auto cit = children.find(pit->second);
-                if (cit != children.end()) {
-                    auto& siblings = cit->second;
-                    siblings.erase(remove(siblings.begin(), siblings.end(), folder),
-                                   siblings.end());
-                }
-                parentOf.erase(pit);
-            }
-        } else if (op == "count_subdir") {
-            string folder;
-            ss >> folder;
-            answers.push_back(subtreeSize(folder));
-        }
-    }
-
-    return answers;
-}
+#define main unused_stdin_main
+#include "getSubFolders.cpp"
+#undef main
 
 static void expectEq(const vector<int>& got, const vector<int>& want, const string& name) {
     if (got != want) {
@@ -118,6 +55,76 @@ int main() {
             {"rmdir a", "count_subdir folder-1", "count_subdir b"}),
         {3, 2},
         "rmdir-sibling");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-2", "folder-1"}, {"folder-3", "folder-2"}, {"folder-4", "folder-2"}},
+            {"count_subdir folder-2", "count_subdir folder-1"}),
+        {3, 4},
+        "reversed-edges");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1", "a"}, {"a", "e"}, {"e", "f"}},
+            {"rmdir e", "count_subdir e", "count_subdir f", "count_subdir a"}),
+        {0, 0, 1},
+        "count-after-rmdir");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1", "a"}, {"a", "e"}, {"e", "f"}},
+            {"rmdir e", "mkdir a e", "count_subdir a", "count_subdir e"}),
+        {2, 1},
+        "reuse-name-after-rmdir");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1", "folder-2"}, {"folder-2", "folder-3"}, {"folder-2", "folder-4"}},
+            {"mkdir folder-1 folder-5\r", "count_subdir folder-2\r", "count_subdir folder-1\r"}),
+        {3, 5},
+        "crlf-queries");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1", "folder-2"}, {"folder-2", "folder-3"}, {"folder-2", "folder-4"}},
+            {"mkdir folder-1 folder-5", "folder-2", "folder-1"}),
+        {3, 5},
+        "bare-folder-queries");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1", "folder-2"}, {"folder-2", "folder-3"}, {"folder-2", "folder-4"}},
+            {"1 folder-1 folder-5", "3 folder-2", "3 folder-1"}),
+        {3, 5},
+        "numeric-ops");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1", "a"},
+             {"folder-1", "b"},
+             {"folder-1", "c"},
+             {"a", "d"},
+             {"a", "e"},
+             {"e", "f"},
+             {"c", "g"}},
+            {"mkdir d h", "rmdir e", "count subdir a"}),
+        {3},
+        "count-subdir-space");
+
+    vector<vector<string>> chain;
+    for (int i = 1; i < 200; i++) {
+        chain.push_back({"n" + to_string(i), "n" + to_string(i + 1)});
+    }
+    chain[0][0] = "folder-1";
+    expectEq(getSubFolders(chain, {"count_subdir folder-1", "count_subdir n200"}), {200, 1},
+             "deep-chain");
+
+    expectEq(
+        getSubFolders(
+            {{"folder-1 a b c"}},
+            {"count_subdir folder-1"}),
+        {4},
+        "packed-edge-row");
 
     cout << "All tests passed\n";
     return 0;
